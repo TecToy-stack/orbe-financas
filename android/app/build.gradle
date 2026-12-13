@@ -10,7 +10,7 @@ android {
     def ghRunAttempt = (System.getenv("GITHUB_RUN_ATTEMPT") ?: "1").toString().trim()
 
     def epochSeconds = (long) (System.currentTimeMillis() / 1000L)
-    def timeBucketCode = (int) Math.max(100000L, (epochSeconds - 1700000000L) / 10L)
+    def timeBucketCode = (int) Math.max(100000L, (epochSeconds - 1700000000L).intdiv(10L))
     def resolvedVersionCode = timeBucketCode
     if (explicitVersionCode.isInteger() && explicitVersionCode.toInteger() >= 1) {
         resolvedVersionCode = explicitVersionCode.toInteger()
