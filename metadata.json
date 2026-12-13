@@ -1,0 +1,6 @@
+{
+  "name": "ORBE Finanças",
+  "description": "Controle financeiro pessoal mensal e anual, caixinhas, cartões de crédito parcelados, backup local e acesso por CPF, PIN de 4 dígitos e biometria.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
