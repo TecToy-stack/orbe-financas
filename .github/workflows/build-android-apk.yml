@@ -1,0 +1,196 @@
+name: Build Android APK (ORBE Finanças)
+
+on:
+  workflow_dispatch:
+    inputs:
+      api_base_url:
+        description: 'URL HTTPS do servidor backend (opcional, para sincronização adicional)'
+        required: false
+        default: ''
+      version_code:
+        description: 'VersionCode inteiro incremental (opcional; padrão automático monotônico)'
+        required: false
+        default: ''
+  push:
+    branches:
+      - main
+      - master
+
+concurrency:
+  group: orbe-financas-android-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout do repositório (ORBE Finanças)
+        uses: actions/checkout@v4
+
+      - name: Configurar Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Configurar Java JDK 21 (Android Gradle)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Configurar Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Cache da keystore debug de fallback (Update-in-Place)
+        uses: actions/cache@v4
+        with:
+          path: .android-signing
+          key: orbe-android-debug-keystore-v1
+          restore-keys: |
+            orbe-android-debug-keystore-
+
+      - name: Configurar assinatura fixa via Secrets ou fallback automático para debug
+        id: signing
+        env:
+          RELEASE_KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          RELEASE_KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          RELEASE_KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          RELEASE_KS_FILE: ${{ runner.temp }}/orbe-release.keystore
+        run: |
+          mkdir -p .android-signing
+          USE_RELEASE="false"
+          EFFECTIVE_KEY_PASS="${RELEASE_KEY_PASS:-$RELEASE_KS_PASS}"
+
+          if [ -n "$RELEASE_KS_B64" ] && [ -n "$RELEASE_KS_PASS" ] && [ -n "$RELEASE_KEY_ALIAS" ] && [ -n "$EFFECTIVE_KEY_PASS" ]; then
+            if printf '%s' "$RELEASE_KS_B64" | tr -d '[:space:]' | base64 -d > "$RELEASE_KS_FILE" 2>/dev/null; then
+              if [ -s "$RELEASE_KS_FILE" ] && \
+                 keytool -list -keystore "$RELEASE_KS_FILE" -storepass "$RELEASE_KS_PASS" -alias "$RELEASE_KEY_ALIAS" >/dev/null 2>&1; then
+                USE_RELEASE="true"
+                echo "Assinatura fixa de release validada com sucesso via GitHub Secrets."
+              else
+                echo "::warning::ANDROID_KEYSTORE_BASE64 ou credenciais inválidas. Aplicando fallback automático para assinatura debug."
+                rm -f "$RELEASE_KS_FILE"
+              fi
+            else
+              echo "::warning::Falha ao decodificar ANDROID_KEYSTORE_BASE64. Aplicando fallback automático para assinatura debug."
+              rm -f "$RELEASE_KS_FILE"
+            fi
+          else
+            echo "::notice::Secrets de release ainda não configurados por completo. Usando fallback automático para assinatura debug consistente."
+          fi
+
+          if [ "$USE_RELEASE" = "false" ] && [ ! -s .android-signing/orbe-debug.keystore ]; then
+            keytool -genkeypair -v \
+              -keystore .android-signing/orbe-debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=ORBE Financas,O=ORBE,C=BR"
+          fi
+
+          echo "mode=$([ "$USE_RELEASE" = "true" ] && echo release || echo debug)" >> "$GITHUB_OUTPUT"
+
+      - name: Instalar dependências
+        run: npm install --legacy-peer-deps
+
+      - name: Compilar bundle Web (dist/) e sincronizar Capacitor Android
+        env:
+          VITE_API_BASE_URL: ${{ github.event.inputs.api_base_url || '' }}
+          VITE_ENABLE_REMOTE_SYNC: ${{ github.event.inputs.api_base_url != '' && 'true' || 'false' }}
+        run: |
+          npm run build:web
+          npx cap sync android
+
+      - name: Dar permissão ao Gradle Wrapper
+        run: chmod +x android/gradlew
+
+      - name: Compilar APK incremental assinado (ORBE Finanças)
+        id: build_apk
+        env:
+          INPUT_VERSION_CODE: ${{ github.event.inputs.version_code }}
+          SIGNING_MODE: ${{ steps.signing.outputs.mode }}
+          ANDROID_VERSION_NAME: 1.4.${{ github.run_number }}
+          ANDROID_DEBUG_KEYSTORE_PATH: ${{ github.workspace }}/.android-signing/orbe-debug.keystore
+          ANDROID_KEYSTORE_PATH: ${{ steps.signing.outputs.mode == 'release' && format('{0}/orbe-release.keystore', runner.temp) || '' }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD || secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          EPOCH_NOW=$(date -u +%s)
+          TIME_BUCKET_VC=$(( (EPOCH_NOW - 1700000000) / 10 ))
+          ATTEMPT_OFFSET=$(( ${GITHUB_RUN_ATTEMPT:-1} - 1 ))
+          RUN_BASE_VC=$(( 100000 + (${GITHUB_RUN_NUMBER:-1} * 10) + ATTEMPT_OFFSET ))
+          if [ "$TIME_BUCKET_VC" -gt "$RUN_BASE_VC" ]; then
+            AUTO_VERSION_CODE="$TIME_BUCKET_VC"
+          else
+            AUTO_VERSION_CODE="$RUN_BASE_VC"
+          fi
+
+          if [[ "$INPUT_VERSION_CODE" =~ ^[0-9]+$ ]] && [ "$INPUT_VERSION_CODE" -ge 1 ]; then
+            RESOLVED_VERSION_CODE="$INPUT_VERSION_CODE"
+          else
+            RESOLVED_VERSION_CODE="$AUTO_VERSION_CODE"
+          fi
+          export ANDROID_VERSION_CODE="$RESOLVED_VERSION_CODE"
+
+          echo "version_code=$RESOLVED_VERSION_CODE" >> "$GITHUB_OUTPUT"
+          echo "version_name=$ANDROID_VERSION_NAME" >> "$GITHUB_OUTPUT"
+
+          cd android
+          if [ "$SIGNING_MODE" = "release" ] && [ -s "$ANDROID_KEYSTORE_PATH" ]; then
+            echo "Compilando assembleRelease (versionCode=$ANDROID_VERSION_CODE, versionName=$ANDROID_VERSION_NAME)..."
+            ./gradlew assembleRelease
+          else
+            echo "Compilando assembleDebug fallback (versionCode=$ANDROID_VERSION_CODE, versionName=$ANDROID_VERSION_NAME)..."
+            ./gradlew assembleDebug
+          fi
+
+      - name: Preparar arquivo instalável (orbe-financas-android.apk) e validar assinatura
+        run: |
+          mkdir -p release-apks
+          APK_OUTPUT="release-apks/orbe-financas-android.apk"
+          if [ "${{ steps.signing.outputs.mode }}" = "release" ] && [ -s android/app/build/outputs/apk/release/app-release.apk ]; then
+            cp android/app/build/outputs/apk/release/app-release.apk "$APK_OUTPUT"
+          elif [ -s android/app/build/outputs/apk/debug/app-debug.apk ]; then
+            cp android/app/build/outputs/apk/debug/app-debug.apk "$APK_OUTPUT"
+          else
+            echo "::error::Nenhum APK foi gerado pelo Gradle."
+            exit 1
+          fi
+
+          CERT_SHA256="indisponível"
+          APKSIGNER_BIN=$(find "$ANDROID_HOME/build-tools" -name "apksigner" 2>/dev/null | sort -V | tail -n 1)
+          if [ -n "$APKSIGNER_BIN" ] && [ -x "$APKSIGNER_BIN" ]; then
+            CERT_SHA256=$("$APKSIGNER_BIN" verify --print-certs "$APK_OUTPUT" | grep -m1 "SHA-256 digest" | awk -F': ' '{print $2}' || echo "indisponível")
+          fi
+
+          {
+            echo "### Build Android APK — ORBE Finanças"
+            echo "- **Repositório:** \`${{ github.repository }}\`"
+            echo "- **versionCode:** \`${{ steps.build_apk.outputs.version_code }}\`"
+            echo "- **versionName:** \`${{ steps.build_apk.outputs.version_name }}\`"
+            echo "- **Assinatura:** \`${{ steps.signing.outputs.mode }}\`"
+            echo "- **SHA-256 do Certificado:** \`$CERT_SHA256\`"
+            echo "- **Atualização por cima:** Compatível sem desinstalar (mesmo ID interno de pacote + versionCode monotônico)"
+            echo "- **Artifact:** \`orbe-financas-android-apk\` (\`orbe-financas-android.apk\`)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publicar APK nos Artifacts do GitHub Actions
+        uses: actions/upload-artifact@v4
+        with:
+          name: orbe-financas-android-apk
+          path: release-apks/orbe-financas-android.apk
+          retention-days: 30
+```[cite: 2]
+
+**Seu passo agora:**
+1. Selecione tudo que está dentro da área de edição na tela atual em [New File at / · TecToy-stack/orbe-financas](https://github.com/TecToy-stack/orbe-financas/tree/main), apague e cole exatamente o código YAML acima.
+2. Clique no botão verde **Commit changes...** no canto superior direito e confirme para salvar o arquivo.
+
+Faça isso e me avise quando salvar para irmos ao próximo passo.
+
+<FollowUp label="Já colei e salvei o YAML, qual o próximo passo?" query="Já colei esse YAML e cliquei em Commit changes na tela do GitHub. Qual é o próximo passo agora?"/>
