@@ -1,0 +1,118 @@
+apply plugin: 'com.android.application'
+
+android {
+    namespace = "com.thayllon.privatecontrol"
+    compileSdk = rootProject.ext.compileSdkVersion
+
+    def explicitVersionCode = (project.findProperty("ANDROID_VERSION_CODE") ?: System.getenv("ANDROID_VERSION_CODE") ?: "").toString().trim()
+    def explicitVersionName = (project.findProperty("ANDROID_VERSION_NAME") ?: System.getenv("ANDROID_VERSION_NAME") ?: "").toString().trim()
+    def ghRunNumber = (System.getenv("GITHUB_RUN_NUMBER") ?: "").toString().trim()
+    def ghRunAttempt = (System.getenv("GITHUB_RUN_ATTEMPT") ?: "1").toString().trim()
+
+    def epochSeconds = (long) (System.currentTimeMillis() / 1000L)
+    def timeBucketCode = (int) Math.max(100000L, (epochSeconds - 1700000000L) / 10L)
+    def resolvedVersionCode = timeBucketCode
+    if (explicitVersionCode.isInteger() && explicitVersionCode.toInteger() >= 1) {
+        resolvedVersionCode = explicitVersionCode.toInteger()
+    } else if (ghRunNumber.isInteger()) {
+        def attemptOffset = ghRunAttempt.isInteger() ? Math.max(0, ghRunAttempt.toInteger() - 1) : 0
+        def runBaseCode = 100000 + (ghRunNumber.toInteger() * 10) + attemptOffset
+        resolvedVersionCode = Math.max(timeBucketCode, runBaseCode)
+    }
+
+    def resolvedVersionName = explicitVersionName ? explicitVersionName : (ghRunNumber.isInteger() ? "1.4.${ghRunNumber}" : "1.4.0")
+
+    def customDebugKeystorePath = (project.findProperty("ANDROID_DEBUG_KEYSTORE_PATH") ?: System.getenv("ANDROID_DEBUG_KEYSTORE_PATH") ?: "").toString().trim()
+    def customReleaseKeystorePath = (project.findProperty("ANDROID_KEYSTORE_PATH") ?: System.getenv("ANDROID_KEYSTORE_PATH") ?: "").toString().trim()
+    def releaseStorePassword = (project.findProperty("ANDROID_KEYSTORE_PASSWORD") ?: System.getenv("ANDROID_KEYSTORE_PASSWORD") ?: "").toString().trim()
+    def releaseKeyAlias = (project.findProperty("ANDROID_KEY_ALIAS") ?: System.getenv("ANDROID_KEY_ALIAS") ?: "").toString().trim()
+    def releaseKeyPassword = (project.findProperty("ANDROID_KEY_PASSWORD") ?: System.getenv("ANDROID_KEY_PASSWORD") ?: "").toString().trim()
+
+    def hasCustomDebugKeystore = customDebugKeystorePath && file(customDebugKeystorePath).exists() && file(customDebugKeystorePath).length() > 0
+    def hasCompleteReleaseSigning = (
+        customReleaseKeystorePath &&
+        file(customReleaseKeystorePath).exists() &&
+        file(customReleaseKeystorePath).length() > 0 &&
+        releaseStorePassword &&
+        releaseKeyAlias &&
+        releaseKeyPassword
+    )
+
+    signingConfigs {
+        if (hasCustomDebugKeystore) {
+            debug {
+                storeFile file(customDebugKeystorePath)
+                storePassword((project.findProperty("ANDROID_DEBUG_STORE_PASSWORD") ?: System.getenv("ANDROID_DEBUG_STORE_PASSWORD") ?: "android").toString())
+                keyAlias((project.findProperty("ANDROID_DEBUG_KEY_ALIAS") ?: System.getenv("ANDROID_DEBUG_KEY_ALIAS") ?: "androiddebugkey").toString())
+                keyPassword((project.findProperty("ANDROID_DEBUG_KEY_PASSWORD") ?: System.getenv("ANDROID_DEBUG_KEY_PASSWORD") ?: "android").toString())
+            }
+        }
+        if (hasCompleteReleaseSigning) {
+            release {
+                storeFile file(customReleaseKeystorePath)
+                storePassword releaseStorePassword
+                keyAlias releaseKeyAlias
+                keyPassword releaseKeyPassword
+            }
+        }
+    }
+
+    defaultConfig {
+        applicationId "com.thayllon.privatecontrol"
+        minSdkVersion rootProject.ext.minSdkVersion
+        targetSdkVersion rootProject.ext.targetSdkVersion
+        versionCode resolvedVersionCode
+        versionName resolvedVersionName
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        aaptOptions {
+             // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
+             // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
+            ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
+        }
+    }
+    buildTypes {
+        debug {
+            if (signingConfigs.findByName("debug") != null) {
+                signingConfig signingConfigs.debug
+            }
+        }
+        release {
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+            if (signingConfigs.findByName("release") != null) {
+                signingConfig signingConfigs.release
+            } else if (signingConfigs.findByName("debug") != null) {
+                signingConfig signingConfigs.debug
+            }
+        }
+    }
+}
+
+repositories {
+    flatDir{
+        dirs '../capacitor-cordova-android-plugins/src/main/libs', 'libs'
+    }
+}
+
+dependencies {
+    implementation fileTree(include: ['*.jar'], dir: 'libs')
+    implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
+    implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
+    implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
+    implementation project(':capacitor-android')
+    testImplementation "junit:junit:$junitVersion"
+    androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
+    androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
+    implementation project(':capacitor-cordova-android-plugins')
+}
+
+apply from: 'capacitor.build.gradle'
+
+try {
+    def servicesJSON = file('google-services.json')
+    if (servicesJSON.text) {
+        apply plugin: 'com.google.gms.google-services'
+    }
+} catch(Exception e) {
+    logger.info("google-services.json not found, google-services plugin not applied. Push Notifications won't work")
+}
