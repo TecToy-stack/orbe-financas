@@ -185,12 +185,3 @@ jobs:
           name: orbe-financas-android-apk
           path: release-apks/orbe-financas-android.apk
           retention-days: 30
-```[cite: 2]
-
-**Seu passo agora:**
-1. Selecione tudo que está dentro da área de edição na tela atual em [New File at / · TecToy-stack/orbe-financas](https://github.com/TecToy-stack/orbe-financas/tree/main), apague e cole exatamente o código YAML acima.
-2. Clique no botão verde **Commit changes...** no canto superior direito e confirme para salvar o arquivo.
-
-Faça isso e me avise quando salvar para irmos ao próximo passo.
-
-<FollowUp label="Já colei e salvei o YAML, qual o próximo passo?" query="Já colei esse YAML e cliquei em Commit changes na tela do GitHub. Qual é o próximo passo agora?"/>
