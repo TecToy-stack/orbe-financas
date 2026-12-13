@@ -185,8 +185,3 @@ jobs:
           name: orbe-financas-android-apk
           path: release-apks/orbe-financas-android.apk
           retention-days: 30
-```[cite: 2]
-
-*Verificação:* Ao confirmar o **Commit changes...**, o arquivo é salvo na branch `main` e o GitHub dispara uma nova execução na aba [Actions](https://github.com/TecToy-stack/orbe-financas/actions).
-
-Quando salvar, me diga se você já foi para a aba [Actions](https://github.com/TecToy-stack/orbe-financas/actions) para acompanharmos juntos.
